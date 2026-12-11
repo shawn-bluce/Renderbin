@@ -6,13 +6,15 @@
 
 整个服务就是一个二进制文件（或一个容器），所有数据都在一个目录里：一个 SQLite 数据库，加上旁边存放的文件内容。
 
-![Renderbin 管理界面截图](doc/screenshot.png)
+![Renderbin 管理界面（浅色 · 中文）](doc/screenshot-zh.png)
+
+![Renderbin 管理界面（深色 · English）](doc/screenshot-en.png)
 
 ## 功能
 
 - **格式**：HTML（原样输出）、Markdown（渲染后输出）、纯文本，以及多页面站点（文件夹或 `.zip`）
 - **分享**：文件可设为私有或公开；公开链接带随机访问码，可按时间或访问次数过期
-- **管理**：标签、搜索、回收站、每账号存储配额、一键备份与恢复
+- **管理**：列表/网格双视图、右侧预览抽屉、批量操作、标签、搜索、回收站、每账号存储配额、一键备份与恢复
 - **账号**：多用户；第一个账号是超级管理员，是否开放注册可开关
 - **面向 Agent**：MCP 服务，以及使用同一个用户 API Key 的 REST API
 - **界面**：中英双语，浅色与深色主题
@@ -62,7 +64,7 @@ claude mcp add --transport http renderbin https://your-host/mcp \
   --header "Authorization: Bearer rb_..."
 ```
 
-这些工具只能操作 Key 所属账号自己的文件：上传、列出、搜索、修改、发布（可附带时间或次数限制）、取消发布、删除（移入回收站），以及用于多页面站点的 `upload_site` / `update_site`。新上传的文件默认是私有的。
+这些工具只能操作 Key 所属账号自己的文件：上传（`upload_file`、`upload_files`）、读取与查询（`get_file`、`list_files`、`search_files`、`list_comments`、`get_usage`）、修改与管理（`update_file`、`set_tags`、`set_expiry`、`refresh_access_code`）、发布/取消发布、删除与恢复（`delete_file`、`restore_file`），以及用于多页面站点的 `upload_site` / `update_site`。新上传的文件默认是私有的。
 
 同一个 Key 也可以作为 Bearer Token 调用 REST API，例如在命令行里上传一个站点：
 

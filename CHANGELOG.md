@@ -8,6 +8,15 @@ Upgrades are `docker compose pull && docker compose up -d`. Database migrations
 are forward-only and apply themselves on start, so **take a backup before
 upgrading** (Settings → Backup) if you might want to go back.
 
+## v0.7.0
+
+No database migrations in this release.
+
+### Added
+
+- **Dashboard redesign & workflows.** Warm paper-ivory light theme and deep obsidian dark theme, collapsible sidebar, 4 KPI overview cards, list/grid view toggle, right slide-over preview & details drawer, multi-select bulk actions, global toast notifications, and unified modal confirmations across Settings and the reading view.
+- **Expanded MCP server tools.** Added `get_file` (read document source or inspect/read site files), `set_tags`, `set_expiry`, `refresh_access_code`, `restore_file`, `list_comments`, and `get_usage`. Added `txt` format support to `upload_file` / `upload_files`, and visibility/tag/pagination filters to `list_files`.
+
 ## v0.6.0
 
 Three new migrations (`0013`-`0015`) add tables and apply in a moment on the

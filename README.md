@@ -6,13 +6,15 @@ A self-hosted file-sharing service: upload an HTML, Markdown or text file — or
 
 Ships as one binary (or container) with all state in one directory: a SQLite database, and the files' content beside it.
 
-![Screenshot of the Renderbin dashboard](doc/screenshot.png)
+![Renderbin dashboard (Dark · English)](doc/screenshot-en.png)
+
+![Renderbin dashboard (Light · 中文)](doc/screenshot-zh.png)
 
 ## Features
 
 - **Formats**: HTML (served as-is), Markdown (rendered), plain text, and multi-page sites (a folder or `.zip`)
 - **Sharing**: files are private or public; public links carry a random access code and can expire after a time or a number of views
-- **Management**: tags, search, trash, per-account storage quota, one-click backup and restore
+- **Management**: list/grid views, inline preview drawer, bulk actions, tags, search, trash, per-account storage quota, one-click backup and restore
 - **Accounts**: multi-user; the first account is the super admin, and open registration is a toggle
 - **For agents**: an MCP server, plus a REST API using the same per-user API key
 - **UI**: English and Chinese, light and dark themes
@@ -62,7 +64,7 @@ claude mcp add --transport http renderbin https://your-host/mcp \
   --header "Authorization: Bearer rb_..."
 ```
 
-The tools only touch the key owner's own files: upload, list, search, update, publish (optionally with a time or view limit), unpublish and delete (moves to the trash), plus `upload_site` / `update_site` for multi-page sites. New uploads start private.
+The tools only touch the key owner's own files: upload (`upload_file`, `upload_files`), read (`get_file`, `list_files`, `search_files`, `list_comments`, `get_usage`), update (`update_file`, `set_tags`, `set_expiry`, `refresh_access_code`), publish/unpublish, delete/restore (`delete_file`, `restore_file`), plus `upload_site` / `update_site` for multi-page sites. New uploads start private.
 
 The same key works as a Bearer token for the REST API, e.g. uploading a site from a shell:
 
