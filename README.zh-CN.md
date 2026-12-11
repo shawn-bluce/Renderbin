@@ -6,9 +6,7 @@
 
 整个服务就是一个二进制文件（或一个容器），所有数据都在一个目录里：一个 SQLite 数据库，加上旁边存放的文件内容。
 
-![Renderbin 管理界面（浅色 · 中文）](doc/screenshot-zh.png)
-
-![Renderbin 管理界面（深色 · English）](doc/screenshot-en.png)
+![Renderbin 管理界面截图](doc/screenshot-zh.png)
 
 ## 功能
 

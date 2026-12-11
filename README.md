@@ -6,9 +6,7 @@ A self-hosted file-sharing service: upload an HTML, Markdown or text file — or
 
 Ships as one binary (or container) with all state in one directory: a SQLite database, and the files' content beside it.
 
-![Renderbin dashboard (Dark · English)](doc/screenshot-en.png)
-
-![Renderbin dashboard (Light · 中文)](doc/screenshot-zh.png)
+![Renderbin dashboard](doc/screenshot-en.png)
 
 ## Features
 
