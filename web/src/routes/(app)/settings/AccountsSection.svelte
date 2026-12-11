@@ -56,27 +56,36 @@
 	let deleteUserTarget = $state<AdminUser | null>(null);
 	let deleteBusy = $state(false);
 	let deleteError = $state<string | null>(null);
+	let disableTarget = $state<AdminUser | null>(null);
 
 	// Inline quota editing, one row at a time.
 	let quotaEditId = $state<number | null>(null);
 	let quotaInput = $state('');
 	let quotaBusy = $state(false);
 
-	async function toggleDisabled(user: AdminUser) {
-		// Disabling signs someone out and breaks their links, so it asks first;
-		// re-enabling only restores access and needs no confirmation.
-		if (!user.disabled && !confirm(t('confirm.disableAccount', { name: user.nickname }))) return;
+	async function performToggleDisabled(user: AdminUser) {
 		errorMessage = null;
 		successMessage = null;
 		busyId = user.id;
 		try {
 			await setUserDisabled(user.id, !user.disabled);
 			users = users.map((u) => (u.id === user.id ? { ...u, disabled: !user.disabled } : u));
+			disableTarget = null;
 		} catch {
 			errorMessage = t('error.accountStatus');
 		} finally {
 			busyId = null;
 		}
+	}
+
+	function toggleDisabled(user: AdminUser) {
+		// Disabling signs someone out and breaks their links, so it asks first;
+		// re-enabling only restores access and needs no confirmation.
+		if (!user.disabled) {
+			disableTarget = user;
+			return;
+		}
+		performToggleDisabled(user);
 	}
 
 	function openReset(user: AdminUser) {
@@ -467,6 +476,21 @@
 				<Alert>{createError}</Alert>
 			{/if}
 		{/if}
+	</Modal>
+{/if}
+
+{#if disableTarget}
+	<Modal
+		title={t('accounts.disableConfirmTitle')}
+		onclose={() => (disableTarget = null)}
+		busy={busyId === disableTarget.id}
+		onsubmit={() => disableTarget && performToggleDisabled(disableTarget)}
+		tone="danger"
+		submitLabel={t('accounts.disable')}
+	>
+		<p class="text-sm leading-relaxed text-fg">
+			{t('confirm.disableAccount', { name: disableTarget.nickname })}
+		</p>
 	</Modal>
 {/if}
 

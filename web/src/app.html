@@ -4,7 +4,7 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<meta name="text-scale" content="scale" />
-		<meta name="theme-color" content="#1d2021" />
+		<meta name="theme-color" content="#0f0f11" />
 		<!-- The theme is applied before first paint so a reload never flashes the
 		     wrong one. Same rule as $lib/theme.svelte.ts: a saved choice wins, otherwise the OS. -->
 		<script>
@@ -19,7 +19,7 @@
 				document.documentElement.dataset.theme = t;
 				document
 					.querySelector('meta[name=theme-color]')
-					.setAttribute('content', t === 'light' ? '#f9f5d7' : '#1d2021');
+					.setAttribute('content', t === 'light' ? '#f4f3ef' : '#0f0f11');
 			})();
 		</script>
 		%sveltekit.head%

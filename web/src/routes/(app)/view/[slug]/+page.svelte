@@ -15,6 +15,7 @@
 	// reading it.
 	import { onMount } from 'svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import Modal from '$lib/components/Modal.svelte';
 	import { t } from '$lib/i18n/index.svelte';
 	import { errText } from '$lib/errors';
 	import {
@@ -91,18 +92,30 @@
 		}
 	}
 
-	async function remove(c: Comment) {
+	let deleteCommentTarget = $state<{ c: Comment; ask: string } | null>(null);
+	let deleteCommentBusy = $state(false);
+
+	function remove(c: Comment) {
 		const replies = c.parent_id ? 0 : comments.filter((r) => r.parent_id === c.id).length;
 		const ask = replies
 			? t('comments.confirmDeleteReplies', { count: replies })
 			: t('comments.confirmDelete');
-		if (!confirm(ask)) return;
+		deleteCommentTarget = { c, ask };
+	}
+
+	async function confirmDeleteComment() {
+		if (!deleteCommentTarget || deleteCommentBusy) return;
+		const { c } = deleteCommentTarget;
+		deleteCommentBusy = true;
 		error = null;
 		try {
 			await deleteComment(data.slug, data.code, c.id);
 			comments = comments.filter((x) => x.id !== c.id && x.parent_id !== c.id);
+			deleteCommentTarget = null;
 		} catch (err) {
 			error = errText(err, 'error.commentDelete');
+		} finally {
+			deleteCommentBusy = false;
 		}
 	}
 
@@ -345,4 +358,17 @@
 			{t('ai.ask')}
 		</button>
 	{/if}
+{/if}
+
+{#if deleteCommentTarget}
+	<Modal
+		title={t('comments.deleteConfirmTitle')}
+		onclose={() => (deleteCommentTarget = null)}
+		busy={deleteCommentBusy}
+		onsubmit={confirmDeleteComment}
+		tone="danger"
+		submitLabel={t('row.delete')}
+	>
+		<p class="text-sm leading-relaxed text-fg">{deleteCommentTarget.ask}</p>
+	</Modal>
 {/if}

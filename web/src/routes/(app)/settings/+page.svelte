@@ -138,7 +138,7 @@
 	}
 </script>
 
-{#snippet nav(mobile: boolean)}
+{#snippet nav(mobile: boolean, collapsed: boolean)}
 	{@const items = [
 		{ id: 'profile', icon: 'lucide:user', label: t('settings.user'), show: true },
 		{ id: 'accounts', icon: 'lucide:users', label: t('accounts.title'), show: isAdmin },
@@ -147,20 +147,24 @@
 		{ id: 'sharing', icon: 'lucide:share-2', label: t('settings.sharing'), show: true },
 		{ id: 'ai', icon: 'lucide:sparkles', label: t('settings.ai'), show: true }
 	]}
-	{@const itemClass = mobile ? 'nav-chip' : 'nav-item'}
+	{@const itemClass = mobile ? 'nav-chip' : collapsed ? 'nav-item justify-center px-0' : 'nav-item'}
 	<ul class={mobile ? 'flex gap-1.5' : 'flex flex-col gap-0.5'}>
 		<li class={mobile ? 'shrink-0' : ''}>
-			<a href={resolve('/')} class={itemClass}>
+			<a href={resolve('/')} title={t('settings.back')} class={itemClass}>
 				<Icon icon="lucide:arrow-left" width="15" />
-				{t('settings.back')}
+				{#if !collapsed}
+					{t('settings.back')}
+				{/if}
 			</a>
 		</li>
 		{#each items.filter((i) => i.show) as item (item.id)}
 			<li class={mobile ? 'shrink-0' : ''}>
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- in-page anchor -->
-				<a href="#{item.id}" class={itemClass}>
+				<a href="#{item.id}" title={item.label} class={itemClass}>
 					<Icon icon={item.icon} width="15" />
-					{item.label}
+					{#if !collapsed}
+						{item.label}
+					{/if}
 				</a>
 			</li>
 		{/each}

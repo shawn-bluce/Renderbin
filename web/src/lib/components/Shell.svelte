@@ -14,15 +14,33 @@
 	import type { Me } from '$lib/api/auth';
 	import { t } from '$lib/i18n/index.svelte';
 
+	const SIDEBAR_KEY = 'rb_sidebar_collapsed';
+
 	let {
 		user,
 		nav,
 		children
 	}: {
 		user: Me;
-		nav?: Snippet<[boolean]>;
+		nav?: Snippet<[boolean, boolean]>;
 		children: Snippet;
 	} = $props();
+
+	let collapsed = $state(false);
+	try {
+		collapsed = localStorage.getItem(SIDEBAR_KEY) === 'true';
+	} catch {
+		/* storage disabled */
+	}
+
+	function toggleSidebar() {
+		collapsed = !collapsed;
+		try {
+			localStorage.setItem(SIDEBAR_KEY, String(collapsed));
+		} catch {
+			/* ignore */
+		}
+	}
 
 	async function onLogout() {
 		await logout();
@@ -51,39 +69,67 @@
 	</button>
 {/snippet}
 
-<div class="min-h-dvh lg:grid lg:grid-cols-[15rem_minmax(0,1fr)]">
+<div
+	class="min-h-dvh transition-[grid-template-columns] duration-200 {collapsed
+		? 'lg:grid lg:grid-cols-[4.25rem_minmax(0,1fr)]'
+		: 'lg:grid lg:grid-cols-[15rem_minmax(0,1fr)]'}"
+>
 	<aside
-		class="sticky top-0 hidden h-dvh flex-col gap-5 border-r border-line bg-surface px-3 py-4 lg:flex"
+		class="sticky top-0 hidden h-dvh flex-col gap-5 border-r border-line bg-page py-5 lg:flex {collapsed
+			? 'items-center px-2'
+			: 'px-4'}"
 	>
-		<a href={resolve('/')} class="px-2" aria-label="Renderbin"><Brand /></a>
-		<nav class="min-h-0 flex-1 overflow-y-auto">
-			{@render nav?.(false)}
+		<div class="flex items-center {collapsed ? 'flex-col gap-2' : 'justify-between gap-2 px-1'}">
+			<a href={resolve('/')} aria-label="Renderbin">
+				<Brand size={collapsed ? 28 : 28} compact={collapsed} />
+			</a>
+			<button
+				onclick={toggleSidebar}
+				title={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')}
+				aria-label={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')}
+				aria-expanded={!collapsed}
+				class="btn btn-ghost btn-icon size-7 text-muted"
+			>
+				<Icon icon={collapsed ? 'lucide:panel-left-open' : 'lucide:panel-left-close'} width="15" />
+			</button>
+		</div>
+		<nav class="min-h-0 w-full flex-1 overflow-y-auto">
+			{@render nav?.(false, collapsed)}
 		</nav>
-		<div class="flex flex-col gap-2 border-t border-line pt-3">
+		<div
+			class="flex w-full flex-col gap-2.5 border-t border-line pt-3.5 {collapsed
+				? 'items-center'
+				: ''}"
+		>
 			<!-- The nickname, not the username: it is the name the account chose to
 			     go by, and the username is a login credential with no reason to be
 			     on every screen. -->
-			<div class="flex items-center gap-2.5 px-2" title={user.nickname}>
+			<div
+				class="flex items-center gap-2.5 {collapsed ? 'justify-center' : 'px-2'}"
+				title={user.nickname}
+			>
 				<span
-					class="flex size-7 shrink-0 items-center justify-center rounded-full bg-raised text-xs font-semibold text-fg-strong uppercase"
+					class="flex size-8 shrink-0 items-center justify-center rounded-full bg-inverse text-xs font-semibold text-on-inverse uppercase"
 				>
 					{[...user.nickname][0] ?? '?'}
 				</span>
-				<span class="min-w-0 flex-1 truncate text-sm font-medium text-fg-strong">
-					{user.nickname}
-				</span>
-				{#if user.is_admin}
-					<span class="chip chip-warn">{t('shell.admin')}</span>
+				{#if !collapsed}
+					<span class="min-w-0 flex-1 truncate text-sm font-medium text-fg-strong">
+						{user.nickname}
+					</span>
+					{#if user.is_admin}
+						<span class="chip chip-warn">{t('shell.admin')}</span>
+					{/if}
 				{/if}
 			</div>
-			<div class="flex items-center justify-between">
+			<div class="flex items-center {collapsed ? 'flex-col gap-1' : 'justify-between px-0.5'}">
 				{@render tools()}
 			</div>
 		</div>
 	</aside>
 
 	<div class="min-w-0">
-		<header class="sticky top-0 z-20 border-b border-line bg-surface lg:hidden">
+		<header class="sticky top-0 z-20 border-b border-line bg-surface/95 backdrop-blur-sm lg:hidden">
 			<div class="flex items-center justify-between gap-2 px-3 py-2">
 				<a href={resolve('/')} aria-label="Renderbin"><Brand size={26} /></a>
 				<div class="flex items-center">
@@ -92,7 +138,7 @@
 			</div>
 			{#if nav}
 				<div class="overflow-x-auto px-3 pb-2">
-					{@render nav(true)}
+					{@render nav(true, false)}
 				</div>
 			{/if}
 		</header>

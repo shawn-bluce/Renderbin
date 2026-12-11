@@ -5,6 +5,7 @@
 	import { tick } from 'svelte';
 	import Alert from '$lib/components/Alert.svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import Modal from '$lib/components/Modal.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import { t } from '$lib/i18n/index.svelte';
 	import { errText } from '$lib/errors';
@@ -117,14 +118,26 @@
 		textarea?.focus();
 	}
 
-	async function remove(c: Conversation) {
-		if (!confirm(t('ai.confirmDelete', { title: c.title || t('ai.untitled') }))) return;
+	let deleteTarget = $state<Conversation | null>(null);
+	let deleteBusy = $state(false);
+
+	function remove(c: Conversation) {
+		deleteTarget = c;
+	}
+
+	async function confirmRemove() {
+		if (!deleteTarget || deleteBusy) return;
+		const c = deleteTarget;
+		deleteBusy = true;
 		try {
 			await deleteConversation(slug, code, c.id);
 			conversations = conversations.filter((x) => x.id !== c.id);
 			if (currentId === c.id) newChat();
+			deleteTarget = null;
 		} catch (err) {
 			error = errText(err, 'error.chatDelete');
+		} finally {
+			deleteBusy = false;
 		}
 	}
 
@@ -360,3 +373,18 @@
 		{/if}
 	</form>
 </section>
+
+{#if deleteTarget}
+	<Modal
+		title={t('ai.deleteConfirmTitle')}
+		onclose={() => (deleteTarget = null)}
+		busy={deleteBusy}
+		onsubmit={confirmRemove}
+		tone="danger"
+		submitLabel={t('row.delete')}
+	>
+		<p class="text-sm leading-relaxed text-fg">
+			{t('ai.confirmDelete', { title: deleteTarget.title || t('ai.untitled') })}
+		</p>
+	</Modal>
+{/if}

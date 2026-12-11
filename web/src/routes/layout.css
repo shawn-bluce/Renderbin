@@ -1,49 +1,63 @@
 @import 'tailwindcss';
 
-/* ---- Gruvbox -----------------------------------------------------------
-   Everything below the palette talks in roles (page, surface, fg, accent...),
-   never in colors, so a component is written once and both themes fall out.
-   The theme is a data attribute on <html>, set before first paint by the
-   inline script in app.html. */
+/* ---- Renderbin Redesign Tokens -------------------------------------------
+   Warm paper-ivory light mode & deep obsidian dark mode, with high-contrast
+   inverse primary actions and cobalt-blue accent highlights. */
 :root,
 [data-theme='dark'] {
 	color-scheme: dark;
-	--page: #1d2021; /* bg0_h */
-	--surface: #282828; /* bg0 */
-	--raised: #3c3836; /* bg1 */
-	--line: #504945; /* bg2 */
-	--line-strong: #665c54; /* bg3 */
-	--fg: #ebdbb2; /* fg1 */
-	--fg-strong: #fbf1c7; /* fg0 */
-	--muted: #a89984; /* fg4 */
-	--faint: #928374; /* gray */
-	--accent: #fe8019; /* bright orange */
-	--accent-hover: #fabd2f;
-	--on-accent: #1d2021;
-	--ok: #b8bb26;
-	--warn: #fabd2f;
-	--bad: #fb5a46;
-	--info: #83a598;
+	--page: #0f0f11;
+	--surface: #18181b;
+	--surface2: #1d1d21;
+	--raised: #242428;
+	--line: #2e2e33;
+	--line-strong: #3a3a40;
+	--fg: #cfcdc6;
+	--fg-strong: #edece7;
+	--muted: #aba9a2;
+	--faint: #7d7c75;
+	--inverse: #edece7;
+	--on-inverse: #141416;
+	--accent: #8fa3ff;
+	--accent-hover: #b3c1ff;
+	--accent-bg: #1f2547;
+	--on-accent: #141416;
+	--ok: #74d3a3;
+	--ok-bg: #14291f;
+	--warn: #f2c66b;
+	--warn-bg: #2d2310;
+	--bad: #ff8e84;
+	--bad-bg: #341819;
+	--info: #66d1c5;
+	--info-bg: #112e2b;
 }
 
 [data-theme='light'] {
 	color-scheme: light;
-	--page: #f9f5d7; /* bg0_h */
-	--surface: #fbf1c7; /* bg0 */
-	--raised: #ebdbb2; /* bg1 */
-	--line: #d5c4a1; /* bg2 */
-	--line-strong: #bdae93; /* bg3 */
-	--fg: #3c3836; /* fg1 */
-	--fg-strong: #282828; /* fg0 */
-	--muted: #665c54; /* fg3 */
-	--faint: #7c6f64; /* fg4 */
-	--accent: #af3a03; /* faded orange */
-	--accent-hover: #9d0006;
-	--on-accent: #fbf1c7;
-	--ok: #6f6a0b; /* darkened faded green, for text contrast */
-	--warn: #8a5a00;
-	--bad: #9d0006;
-	--info: #076678;
+	--page: #f4f3ef;
+	--surface: #ffffff;
+	--surface2: #fafaf8;
+	--raised: #ecebe6;
+	--line: #e4e2dc;
+	--line-strong: #dad8d1;
+	--fg: #45443f;
+	--fg-strong: #17171a;
+	--muted: #55544f;
+	--faint: #8c8b85;
+	--inverse: #17171a;
+	--on-inverse: #ffffff;
+	--accent: #2f4bd8;
+	--accent-hover: #1e36a8;
+	--accent-bg: #e8ecfc;
+	--on-accent: #ffffff;
+	--ok: #1f6b45;
+	--ok-bg: #e3f1ea;
+	--warn: #7a4f00;
+	--warn-bg: #fbf0da;
+	--bad: #a51f15;
+	--bad-bg: #fce8e6;
+	--info: #0f6e66;
+	--info-bg: #e1f1ef;
 }
 
 @theme inline {
@@ -55,6 +69,7 @@
 
 	--color-page: var(--page);
 	--color-surface: var(--surface);
+	--color-surface2: var(--surface2);
 	--color-raised: var(--raised);
 	--color-line: var(--line);
 	--color-line-strong: var(--line-strong);
@@ -62,13 +77,20 @@
 	--color-fg-strong: var(--fg-strong);
 	--color-muted: var(--muted);
 	--color-faint: var(--faint);
+	--color-inverse: var(--inverse);
+	--color-on-inverse: var(--on-inverse);
 	--color-accent: var(--accent);
 	--color-accent-hover: var(--accent-hover);
+	--color-accent-bg: var(--accent-bg);
 	--color-on-accent: var(--on-accent);
 	--color-ok: var(--ok);
+	--color-ok-bg: var(--ok-bg);
 	--color-warn: var(--warn);
+	--color-warn-bg: var(--warn-bg);
 	--color-bad: var(--bad);
+	--color-bad-bg: var(--bad-bg);
 	--color-info: var(--info);
+	--color-info-bg: var(--info-bg);
 }
 
 @layer base {
@@ -112,33 +134,33 @@
    tweak is just another class on the element. */
 @layer components {
 	.btn {
-		@apply inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-transparent px-3.5 text-sm font-medium whitespace-nowrap transition-colors select-none disabled:cursor-not-allowed disabled:opacity-50;
+		@apply inline-flex h-10 items-center justify-center gap-2 rounded-[10px] border border-transparent px-4 text-sm font-medium whitespace-nowrap transition-all duration-150 select-none active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100;
 	}
 	.btn-primary {
-		@apply bg-accent text-on-accent hover:bg-accent-hover;
+		@apply bg-inverse text-on-inverse shadow-xs hover:opacity-90;
 	}
 	.btn-soft {
-		@apply border-line bg-raised text-fg hover:border-line-strong;
+		@apply border-line-strong bg-surface text-fg-strong shadow-xs hover:bg-surface2;
 	}
 	.btn-ghost {
-		@apply text-muted hover:bg-raised hover:text-fg;
+		@apply text-muted hover:bg-raised hover:text-fg-strong;
 	}
 	.btn-danger {
-		@apply bg-bad text-on-accent hover:brightness-110;
+		@apply bg-bad text-on-inverse shadow-xs hover:brightness-110;
 	}
 	.btn-sm {
-		@apply h-8 px-2.5 text-xs;
+		@apply h-8 rounded-lg px-2.5 text-xs;
 	}
 	/* Square icon-only button; always pair with title + aria-label. */
 	.btn-icon {
-		@apply size-8 shrink-0 p-0;
+		@apply size-8 shrink-0 rounded-md p-0;
 	}
 	.hover-bad {
-		@apply hover:bg-bad/15 hover:text-bad;
+		@apply hover:bg-bad/12 hover:text-bad;
 	}
 
 	.input {
-		@apply h-9 w-full rounded-md border border-line bg-page px-3 text-sm text-fg outline-none placeholder:text-faint focus:border-accent disabled:opacity-50;
+		@apply h-9 w-full rounded-lg border border-line bg-page px-3 text-sm text-fg transition-colors outline-none placeholder:text-faint focus:border-accent focus:ring-2 focus:ring-accent/20 disabled:opacity-50;
 	}
 	.input-lg {
 		@apply h-10;
@@ -159,11 +181,31 @@
 	}
 	/* A recessed box inside a card (lists, code, option groups). */
 	.panel {
-		@apply rounded-md border border-line bg-page;
+		@apply rounded-lg border border-line bg-page;
 	}
 
 	.card {
-		@apply rounded-lg border border-line bg-surface;
+		@apply rounded-[14px] border border-line bg-surface;
+	}
+
+	/* Design mockup table card (.rb-table) */
+	.rb-table-wrap {
+		@apply overflow-x-auto rounded-[14px] border border-line bg-surface lg:overflow-visible;
+	}
+	.rb-table {
+		@apply w-full border-separate border-spacing-0;
+	}
+	.rb-table th {
+		@apply h-10 border-b border-line bg-surface2 px-4 text-left text-xs font-medium whitespace-nowrap text-muted;
+	}
+	.rb-table td {
+		@apply border-b border-line/60 px-4 py-3 align-middle transition-colors;
+	}
+	.rb-table tbody tr:last-child td {
+		@apply border-b-0;
+	}
+	.rb-table tbody tr:hover td {
+		@apply bg-surface2;
 	}
 
 	/* "Ask AI" answers: Markdown rendered to HTML (see $lib/markdown.ts). */
@@ -214,7 +256,7 @@
 	}
 
 	.chip {
-		@apply inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-4 font-medium;
+		@apply inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] leading-4 font-medium;
 	}
 	.chip-neutral {
 		@apply bg-raised text-fg;
@@ -233,7 +275,7 @@
 	}
 
 	.alert {
-		@apply flex items-start gap-2 rounded-md border px-3 py-2 text-sm;
+		@apply flex items-start gap-2 rounded-lg border px-3.5 py-2.5 text-sm;
 	}
 	.alert > svg {
 		@apply mt-0.5;
@@ -250,28 +292,28 @@
 
 	/* Segmented control: a row of mutually exclusive buttons. */
 	.seg {
-		@apply inline-flex items-center gap-0.5 rounded-md border border-line bg-page p-0.5;
+		@apply inline-flex items-center gap-0.5 rounded-[10px] border border-line bg-surface p-0.5;
 	}
 	.seg > button {
-		@apply inline-flex h-7 items-center justify-center gap-1 rounded px-2.5 text-xs font-medium whitespace-nowrap text-muted transition-colors hover:text-fg;
+		@apply inline-flex h-7 items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap text-muted transition-all duration-150 hover:text-fg-strong;
 	}
 	.seg > button[aria-pressed='true'] {
-		@apply bg-accent text-on-accent;
+		@apply bg-inverse text-on-inverse shadow-xs;
 	}
 
 	/* Navigation entries: a sidebar row on wide screens, a pill in the phone top bar. */
 	.nav-item {
-		@apply flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-muted transition-colors hover:bg-raised hover:text-fg aria-[current=page]:bg-raised aria-[current=page]:font-medium aria-[current=page]:text-fg-strong;
+		@apply flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-sm font-medium text-fg transition-colors hover:bg-raised hover:text-fg-strong aria-[current=page]:bg-surface aria-[current=page]:text-fg-strong aria-[current=page]:shadow-xs aria-[current=page]:ring-1 aria-[current=page]:ring-line;
 	}
 	.nav-item[aria-current='page'] > svg {
-		@apply text-accent;
+		@apply text-fg-strong;
 	}
 	.nav-chip {
-		@apply flex items-center gap-1.5 rounded-full border border-line px-3 py-1 text-sm whitespace-nowrap text-muted transition-colors hover:text-fg aria-[current=page]:border-accent aria-[current=page]:bg-accent aria-[current=page]:text-on-accent;
+		@apply flex items-center gap-1.5 rounded-full border border-line px-3 py-1 text-sm whitespace-nowrap text-muted transition-colors hover:text-fg-strong aria-[current=page]:border-inverse aria-[current=page]:bg-inverse aria-[current=page]:text-on-inverse;
 	}
 
 	dialog.modal {
-		@apply m-auto w-full max-w-lg bg-transparent p-0 text-fg backdrop:bg-black/60 max-sm:mt-auto max-sm:mb-0 max-sm:max-w-none;
+		@apply m-auto w-full max-w-lg bg-transparent p-0 text-fg backdrop:bg-black/50 backdrop:backdrop-blur-[2px] max-sm:mt-auto max-sm:mb-0 max-sm:max-w-none;
 	}
 	dialog.modal[open] {
 		animation: rb-pop 140ms ease-out;

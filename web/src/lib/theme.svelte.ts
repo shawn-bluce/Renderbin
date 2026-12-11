@@ -3,7 +3,7 @@
 // value on <html data-theme> before first paint; this only mirrors it into
 // reactive state and handles the toggle.
 const STORAGE_KEY = 'rb_theme';
-const BAR_COLOR = { light: '#f9f5d7', dark: '#1d2021' } as const;
+const BAR_COLOR = { light: '#f4f3ef', dark: '#0f0f11' } as const;
 
 export type Theme = 'light' | 'dark';
 

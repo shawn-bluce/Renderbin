@@ -25,6 +25,21 @@
 
 	let content = $state(false);
 	let latest = 0; // each run invalidates the ones before it, so a stale answer is dropped
+	let inputEl = $state<HTMLInputElement>();
+
+	function onGlobalKeydown(e: KeyboardEvent) {
+		if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+		const tag = (e.target as HTMLElement | null)?.tagName;
+		if (
+			tag === 'INPUT' ||
+			tag === 'TEXTAREA' ||
+			(e.target as HTMLElement | null)?.isContentEditable
+		) {
+			return;
+		}
+		e.preventDefault();
+		inputEl?.focus();
+	}
 
 	$effect(() => {
 		const q = query.trim();
@@ -53,24 +68,27 @@
 	});
 </script>
 
+<svelte:window onkeydown={onGlobalKeydown} />
+
 <div
-	class="flex h-9 min-w-0 flex-[1_1_16rem] items-stretch overflow-hidden rounded-md border border-line bg-surface focus-within:border-accent"
+	class="flex h-10 min-w-0 flex-[1_1_18rem] items-stretch overflow-hidden rounded-[10px] border border-line-strong bg-surface transition-all focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20"
 >
 	<div class="relative min-w-0 flex-1">
 		<Icon
 			icon="lucide:search"
-			width="15"
-			class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted"
+			width="16"
+			class="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-muted"
 		/>
 		<input
+			bind:this={inputEl}
 			type="search"
 			bind:value={query}
 			placeholder={t('list.searchPlaceholder')}
 			title={t('search.scopeTitle')}
 			aria-label={t('list.searchPlaceholder')}
-			class="h-full w-full bg-transparent pr-14 pl-9 text-sm text-fg outline-none placeholder:text-faint [&::-webkit-search-cancel-button]:appearance-none"
+			class="h-full w-full bg-transparent pr-16 pl-10 text-sm text-fg-strong outline-none placeholder:text-faint [&::-webkit-search-cancel-button]:appearance-none"
 		/>
-		<div class="absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-0.5">
+		<div class="absolute top-1/2 right-2 flex -translate-y-1/2 items-center gap-1">
 			{#if loading}
 				<Spinner width={14} class="text-muted" />
 			{/if}
@@ -83,6 +101,12 @@
 				>
 					<Icon icon="lucide:x" width="14" />
 				</button>
+			{:else}
+				<kbd
+					class="pointer-events-none rounded border border-line px-1.5 py-0.5 font-mono text-[11px] text-muted max-sm:hidden"
+				>
+					/
+				</kbd>
 			{/if}
 		</div>
 	</div>

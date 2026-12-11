@@ -1,9 +1,12 @@
 <script lang="ts">
+	import { SvelteSet } from 'svelte/reactivity';
 	import Icon from '$lib/components/Icon.svelte';
 	import Alert from '$lib/components/Alert.svelte';
+	import Modal from '$lib/components/Modal.svelte';
 	import Shell from '$lib/components/Shell.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import { t } from '$lib/i18n/index.svelte';
+	import { pushToast } from '$lib/toast.svelte';
 	import type { MessageKey } from '$lib/i18n/messages';
 	import { copyFeedback } from '$lib/copy.svelte';
 	import { formatSize } from '$lib/format';
@@ -31,6 +34,8 @@
 	} from '$lib/api/files';
 	import { resUrl, zipFolder, zipTooLarge } from '$lib/files-ui';
 	import { planUpload, uploadDocument } from '$lib/upload';
+	import FileCard from './FileCard.svelte';
+	import FileDrawer from './FileDrawer.svelte';
 	import FileRow from './FileRow.svelte';
 	import CreateModal from './CreateModal.svelte';
 	import EditModal from './EditModal.svelte';
@@ -82,6 +87,28 @@
 	let creating = $state(false);
 	let editing = $state<FileItem | null>(null);
 	let expiring = $state<FileItem | null>(null);
+	let previewing = $state<FileItem | null>(null);
+
+	type ViewMode = 'list' | 'grid';
+	const VIEW_MODE_KEY = 'rb_view_mode';
+	let viewMode = $state<ViewMode>('list');
+	try {
+		const saved = localStorage.getItem(VIEW_MODE_KEY);
+		if (saved === 'list' || saved === 'grid') viewMode = saved;
+	} catch {
+		/* storage disabled */
+	}
+	function setViewMode(mode: ViewMode) {
+		viewMode = mode;
+		try {
+			localStorage.setItem(VIEW_MODE_KEY, mode);
+		} catch {
+			/* ignore */
+		}
+	}
+
+	const selectedSlugs = new SvelteSet<string>();
+	let bulkBusy = $state(false);
 
 	// A non-empty query swaps the list for the (flat) result view.
 	let search = $state('');
@@ -104,8 +131,33 @@
 	];
 	let sortKey = $state<SortKey>('recent');
 	let sortDir = $state<'asc' | 'desc'>('desc');
+	let sortMenuOpen = $state(false);
+	let sortMenuEl = $state<HTMLDivElement>();
+
+	type PendingConfirm = {
+		title: string;
+		message: string;
+		confirmLabel: string;
+		tone?: 'primary' | 'danger';
+		run: () => Promise<void>;
+	};
+	let pendingConfirm = $state<PendingConfirm | null>(null);
+	let confirmBusy = $state(false);
+
+	async function runConfirm() {
+		if (!pendingConfirm || confirmBusy) return;
+		const current = pendingConfirm;
+		confirmBusy = true;
+		try {
+			await current.run();
+			pendingConfirm = null;
+		} finally {
+			confirmBusy = false;
+		}
+	}
 
 	function onSortChange(key: SortKey) {
+		sortMenuOpen = false;
 		sortKey = key;
 		sortDir = sortOptions.find((o) => o.key === key)!.defaultDir;
 		reload();
@@ -132,6 +184,7 @@
 
 	// Replaces the list with the first page of the current view and order.
 	async function reload() {
+		selectedSlugs.clear();
 		const mine = ++listSeq;
 		let loaded = false;
 		listLoading = true;
@@ -261,7 +314,11 @@
 	async function copyLink(file: FileItem) {
 		copyFallbackUrl = null;
 		const text = resUrl(file);
-		if (!(await copied.copy(text, file.slug))) copyFallbackUrl = text;
+		if (await copied.copy(text, file.slug)) {
+			pushToast(t('toast.copied'), 'ok');
+		} else {
+			copyFallbackUrl = text;
+		}
 	}
 
 	// New files land in the live list. In "Recent" they go on top, which is
@@ -452,11 +509,14 @@
 		if (searchResults) {
 			searchResults = searchResults.map((r) => (r.slug === oldSlug ? { ...r, ...updated } : r));
 		}
+		if (previewing?.slug === oldSlug) previewing = updated;
 	}
 
 	function dropRow(slug: string) {
 		rows = rows.filter((f) => f.slug !== slug);
 		if (searchResults) searchResults = searchResults.filter((r) => r.slug !== slug);
+		selectedSlugs.delete(slug);
+		if (previewing?.slug === slug) previewing = null;
 	}
 
 	// Keeps the view counts right between page loads (each page brings the
@@ -469,21 +529,30 @@
 
 	const onEmptyTrash = () => {
 		if (counts.trash === 0 || emptyingTrash) return;
-		if (!confirm(t('confirm.emptyTrash', { n: counts.trash }))) return;
-		emptyingTrash = true;
-		return act('error.emptyTrash', async () => {
-			try {
-				await emptyTrash();
-				if (inTrash) {
-					rows = [];
-					nextCursor = '';
-				}
-				counts.trash = 0;
-				await refreshUsage();
-			} finally {
-				emptyingTrash = false;
+		pendingConfirm = {
+			title: t('trash.emptyAll'),
+			message: t('confirm.emptyTrash', { n: counts.trash }),
+			confirmLabel: t('trash.emptyAll'),
+			tone: 'danger',
+			run: async () => {
+				emptyingTrash = true;
+				await act('error.emptyTrash', async () => {
+					try {
+						await emptyTrash();
+						if (inTrash) {
+							rows = [];
+							nextCursor = '';
+						}
+						counts.trash = 0;
+						selectedSlugs.clear();
+						await refreshUsage();
+						pushToast(t('toast.trashEmptied'), 'info');
+					} finally {
+						emptyingTrash = false;
+					}
+				});
 			}
-		});
+		};
 	};
 
 	function onCreated(created: FileItem) {
@@ -506,6 +575,7 @@
 			dropRow(file.slug);
 			counts.trash -= 1;
 			countLive(restored, 1);
+			pushToast(t('toast.restored'), 'ok');
 		});
 
 	// In the Public or Private view a file that changes sides leaves the list,
@@ -527,30 +597,185 @@
 
 	// Every link already shared for this file stops working the moment this
 	// succeeds, and there is no undo -- the old code is gone.
-	const onRefreshCode = (file: FileItem) =>
-		confirm(t('confirm.refreshCode', { name: file.name })) &&
-		act('error.refreshCode', async () => replaceRow(await refreshCode(file.slug)));
+	const onRefreshCode = (file: FileItem) => {
+		pendingConfirm = {
+			title: t('row.refreshCode'),
+			message: t('confirm.refreshCode', { name: file.name }),
+			confirmLabel: t('row.refreshCode'),
+			tone: 'primary',
+			run: () =>
+				act('error.refreshCode', async () => {
+					replaceRow(await refreshCode(file.slug));
+					pushToast(t('toast.codeRefreshed'), 'ok');
+				})
+		};
+	};
 
-	const onDelete = (file: FileItem) =>
-		confirm(t('confirm.delete', { name: file.name })) &&
-		act('error.delete', async () => {
-			await deleteFile(file.slug);
-			// The trash is fetched afresh whenever it is opened, so the file
-			// shows up there without being carried over by hand.
-			dropRow(file.slug);
-			countLive(file, -1);
-			counts.trash += 1;
-			await refreshUsage();
-		});
+	const onDelete = (file: FileItem) => {
+		pendingConfirm = {
+			title: t('row.delete'),
+			message: t('confirm.delete', { name: file.name }),
+			confirmLabel: t('row.delete'),
+			tone: 'danger',
+			run: () =>
+				act('error.delete', async () => {
+					await deleteFile(file.slug);
+					// The trash is fetched afresh whenever it is opened, so the file
+					// shows up there without being carried over by hand.
+					dropRow(file.slug);
+					countLive(file, -1);
+					counts.trash += 1;
+					await refreshUsage();
+					pushToast(t('toast.deleted'), 'info');
+				})
+		};
+	};
 
-	const onDeletePermanent = (file: FileItem) =>
-		confirm(t('confirm.deletePermanent', { name: file.name })) &&
-		act('error.deletePermanent', async () => {
-			await deleteFilePermanent(file.slug);
-			dropRow(file.slug);
-			counts.trash -= 1;
-			await refreshUsage();
-		});
+	const onDeletePermanent = (file: FileItem) => {
+		pendingConfirm = {
+			title: t('row.deletePermanent'),
+			message: t('confirm.deletePermanent', { name: file.name }),
+			confirmLabel: t('row.deletePermanent'),
+			tone: 'danger',
+			run: () =>
+				act('error.deletePermanent', async () => {
+					await deleteFilePermanent(file.slug);
+					dropRow(file.slug);
+					counts.trash -= 1;
+					await refreshUsage();
+					pushToast(t('toast.deletedPermanent'), 'info');
+				})
+		};
+	};
+
+	// --- Bulk selection & actions ---
+	function toggleSelect(file: FileItem) {
+		if (selectedSlugs.has(file.slug)) selectedSlugs.delete(file.slug);
+		else selectedSlugs.add(file.slug);
+	}
+
+	const visibleFiles = $derived(searchActive ? searchRows.map((r) => r.file) : rows);
+
+	function selectAllVisible() {
+		for (const f of visibleFiles) selectedSlugs.add(f.slug);
+	}
+
+	function clearSelection() {
+		selectedSlugs.clear();
+	}
+
+	function selectedItems(): FileItem[] {
+		const map = new Map(visibleFiles.map((f) => [f.slug, f]));
+		return [...selectedSlugs].map((s) => map.get(s)).filter((f): f is FileItem => !!f);
+	}
+
+	async function runBulk(
+		targets: FileItem[],
+		fn: (f: FileItem) => Promise<void>,
+		successMsg: string
+	) {
+		if (targets.length === 0 || bulkBusy) return;
+		bulkBusy = true;
+		errorMessage = null;
+		let failed = 0;
+		try {
+			for (const f of targets) {
+				try {
+					await fn(f);
+				} catch {
+					failed++;
+				}
+			}
+			if (failed > 0) {
+				pushToast(t('bulk.partialFailure', { failed, total: targets.length }), 'bad');
+			} else {
+				pushToast(successMsg, 'ok');
+			}
+		} finally {
+			bulkBusy = false;
+			selectedSlugs.clear();
+		}
+	}
+
+	async function bulkSetVisibility(isPublic: boolean) {
+		const targets = selectedItems().filter((f) => f.is_public !== isPublic);
+		if (targets.length === 0) {
+			selectedSlugs.clear();
+			return;
+		}
+		await runBulk(
+			targets,
+			async (f) => {
+				const updated = await setVisibility(f.slug, isPublic);
+				countLive(f, -1);
+				countLive(updated, 1);
+				replaceRow(updated);
+				if (!matchesView(updated)) rows = rows.filter((x) => x.slug !== updated.slug);
+			},
+			t('toast.bulkUpdated', { n: targets.length })
+		);
+	}
+
+	function bulkDelete() {
+		const targets = selectedItems();
+		if (targets.length === 0) return;
+		pendingConfirm = {
+			title: t('bulk.delete'),
+			message: t('bulk.confirmDelete', { n: targets.length }),
+			confirmLabel: t('bulk.delete'),
+			tone: 'danger',
+			run: async () => {
+				await runBulk(
+					targets,
+					async (f) => {
+						await deleteFile(f.slug);
+						dropRow(f.slug);
+						countLive(f, -1);
+						counts.trash += 1;
+					},
+					t('toast.deleted')
+				);
+				await refreshUsage();
+			}
+		};
+	}
+
+	async function bulkRestore() {
+		const targets = selectedItems();
+		await runBulk(
+			targets,
+			async (f) => {
+				const restored = await restoreFile(f.slug);
+				dropRow(f.slug);
+				counts.trash -= 1;
+				countLive(restored, 1);
+			},
+			t('toast.restored')
+		);
+	}
+
+	function bulkDeletePermanent() {
+		const targets = selectedItems();
+		if (targets.length === 0) return;
+		pendingConfirm = {
+			title: t('bulk.deletePermanent'),
+			message: t('bulk.confirmDeletePermanent', { n: targets.length }),
+			confirmLabel: t('bulk.deletePermanent'),
+			tone: 'danger',
+			run: async () => {
+				await runBulk(
+					targets,
+					async (f) => {
+						await deleteFilePermanent(f.slug);
+						dropRow(f.slug);
+						counts.trash -= 1;
+					},
+					t('toast.deletedPermanent')
+				);
+				await refreshUsage();
+			}
+		};
+	}
 </script>
 
 <svelte:window
@@ -558,52 +783,100 @@
 	ondragover={onDragOver}
 	ondragleave={onDragLeave}
 	ondrop={onDrop}
+	onclick={(e) => {
+		if (sortMenuOpen && sortMenuEl && !sortMenuEl.contains(e.target as Node)) {
+			sortMenuOpen = false;
+		}
+	}}
+	onkeydown={(e) => {
+		if (sortMenuOpen && e.key === 'Escape') sortMenuOpen = false;
+	}}
 />
 
 <svelte:head>
 	<title>{viewTitle} · Renderbin</title>
 </svelte:head>
 
-{#snippet nav(mobile: boolean)}
+{#snippet nav(mobile: boolean, collapsed: boolean)}
 	<ul class={mobile ? 'flex gap-1.5' : 'flex flex-col gap-0.5'}>
 		{#each navItems as item (item.key)}
 			<li class={mobile ? 'shrink-0' : ''}>
 				<button
 					onclick={() => selectView(item.key)}
 					aria-current={view === item.key ? 'page' : undefined}
-					class={mobile ? 'nav-chip' : 'nav-item'}
+					title={collapsed ? `${item.label} (${item.count})` : undefined}
+					class={mobile ? 'nav-chip' : collapsed ? 'nav-item justify-center px-0' : 'nav-item'}
 				>
 					<Icon icon={item.icon} width={mobile ? 14 : 16} />
-					<span class="flex-1 text-left">{item.label}</span>
-					<span class="text-xs tabular-nums opacity-70">{item.count}</span>
+					{#if !collapsed}
+						<span class="flex-1 text-left">{item.label}</span>
+						<span class="text-xs tabular-nums opacity-70">{item.count}</span>
+					{/if}
 				</button>
 			</li>
 		{/each}
 	</ul>
-	{#if !mobile}
-		<div class="mt-6 border-t border-line px-1 pt-4">
+	{#if !mobile && !collapsed}
+		<div class="mt-6">
 			<StorageMeter {usage} />
 		</div>
 	{/if}
 {/snippet}
 
 {#snippet row(file: FileItem, trashed: boolean, excerpt: string | null = null)}
-	<FileRow
-		{file}
-		{trashed}
-		{excerpt}
-		copied={copied.is(file.slug)}
-		onCopy={copyLink}
-		{onToggleVisibility}
-		{onRename}
-		{onSetTags}
-		onEdit={(f) => (editing = f)}
-		onExpiry={(f) => (expiring = f)}
-		{onRefreshCode}
-		{onDelete}
-		{onRestore}
-		{onDeletePermanent}
-	/>
+	{#if viewMode === 'grid'}
+		<FileCard
+			{file}
+			{trashed}
+			{excerpt}
+			copied={copied.is(file.slug)}
+			selected={selectedSlugs.has(file.slug)}
+			onToggleSelect={toggleSelect}
+			onPreview={trashed ? undefined : (f) => (previewing = f)}
+			onCopy={copyLink}
+			{onToggleVisibility}
+			onEdit={(f) => (editing = f)}
+			onExpiry={(f) => (expiring = f)}
+			{onRefreshCode}
+			{onDelete}
+			{onRestore}
+			{onDeletePermanent}
+		/>
+	{:else}
+		<FileRow
+			{file}
+			{trashed}
+			{excerpt}
+			copied={copied.is(file.slug)}
+			selected={selectedSlugs.has(file.slug)}
+			onToggleSelect={toggleSelect}
+			onPreview={trashed ? undefined : (f) => (previewing = f)}
+			onCopy={copyLink}
+			{onToggleVisibility}
+			{onRename}
+			{onSetTags}
+			onEdit={(f) => (editing = f)}
+			onExpiry={(f) => (expiring = f)}
+			{onRefreshCode}
+			{onDelete}
+			{onRestore}
+			{onDeletePermanent}
+		/>
+	{/if}
+{/snippet}
+
+{#snippet tableHead()}
+	<thead>
+		<tr>
+			<th scope="col" class="w-[40%]">{t('table.file')}</th>
+			<th scope="col" class="w-[8%] text-right">{t('table.opened')}</th>
+			<th scope="col" class="w-[9%] text-right">{t('table.accessCode')}</th>
+			<th scope="col" class="w-[8%] text-right">{t('table.denied')}</th>
+			<th scope="col" class="w-[14%]">{t('table.shareLink')}</th>
+			<th scope="col" class="w-[11%]">{t('table.visibility')}</th>
+			<th scope="col" class="w-[10%] text-right">{t('table.actions')}</th>
+		</tr>
+	</thead>
 {/snippet}
 
 {#snippet empty(icon: string, text: string, spin = false)}
@@ -627,24 +900,17 @@
 		</div>
 	{/if}
 
-	<main class="mx-auto flex w-full max-w-[110rem] flex-col gap-4 px-3 py-4 sm:px-6 sm:py-6 lg:px-8">
+	<main class="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-5 sm:px-6 sm:py-7 lg:px-8">
 		<header class="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-			<div class="min-w-0">
-				<h1 class="text-xl font-bold tracking-tight text-fg-strong sm:text-2xl">{viewTitle}</h1>
-				<p class="mt-0.5 font-mono text-xs text-muted">
+			<div class="flex min-w-0 flex-col gap-1.5">
+				<h1 class="text-2xl font-semibold tracking-[-0.03em] text-fg-strong sm:text-[34px]">
+					{viewTitle}
+				</h1>
+				<p class="text-sm text-muted sm:text-[15px]">
 					{#if inTrash}
 						{t('count.inTrash', { n: counts.trash })}
 					{:else}
-						{t('count.total', { n: counts.all })} · {t('count.public', { n: counts.public })} ·
-						{t('count.private', { n: counts.private })}
-					{/if}
-					{#if usage}
-						<span class="lg:hidden">
-							· {t('quota.used', {
-								used: formatSize(usage.used_bytes),
-								quota: formatSize(usage.quota_bytes)
-							})}
-						</span>
+						{t('dashboard.subtitle')}
 					{/if}
 				</p>
 			</div>
@@ -731,7 +997,48 @@
 		{/if}
 
 		{#if !inTrash}
-			<div class="flex flex-wrap items-center gap-2">
+			<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+				<div class="card flex flex-col gap-1.5 px-5 py-4">
+					<span class="text-[13px] text-muted">{t('nav.all')}</span>
+					<span
+						class="text-2xl font-semibold tracking-[-0.02em] text-fg-strong tabular-nums sm:text-[28px]"
+					>
+						{counts.all}
+					</span>
+					<span class="text-xs text-muted">{t('kpi.filesSub')}</span>
+				</div>
+				<div class="card flex flex-col gap-1.5 px-5 py-4">
+					<span class="text-[13px] text-muted">{t('row.public')}</span>
+					<span
+						class="text-2xl font-semibold tracking-[-0.02em] text-fg-strong tabular-nums sm:text-[28px]"
+					>
+						{counts.public}
+					</span>
+					<span class="text-xs text-muted">{t('kpi.publicSub')}</span>
+				</div>
+				<div class="card flex flex-col gap-1.5 px-5 py-4">
+					<span class="text-[13px] text-muted">{t('row.private')}</span>
+					<span
+						class="text-2xl font-semibold tracking-[-0.02em] text-fg-strong tabular-nums sm:text-[28px]"
+					>
+						{counts.private}
+					</span>
+					<span class="text-xs text-muted">{t('kpi.privateSub')}</span>
+				</div>
+				<div class="card flex flex-col gap-1.5 px-5 py-4">
+					<span class="text-[13px] text-muted">{t('quota.title')}</span>
+					<span
+						class="text-2xl font-semibold tracking-[-0.02em] text-fg-strong tabular-nums sm:text-[28px]"
+					>
+						{usage ? formatSize(usage.used_bytes) : '—'}
+					</span>
+					<span class="text-xs text-muted">
+						{usage ? t('kpi.storageSub', { quota: formatSize(usage.quota_bytes) }) : ''}
+					</span>
+				</div>
+			</div>
+
+			<div class="flex flex-wrap items-center gap-2.5">
 				<SearchBar
 					bind:query={search}
 					bind:results={searchResults}
@@ -739,24 +1046,61 @@
 					onerror={() => (errorMessage = t('error.search'))}
 				/>
 
+				<div
+					role="group"
+					aria-label={t('nav.all')}
+					class="flex items-center gap-0.5 rounded-[10px] bg-raised p-1 max-md:hidden"
+				>
+					{#each ['all', 'public', 'private'] as const as v (v)}
+						<button
+							onclick={() => selectView(v)}
+							aria-pressed={view === v}
+							class="h-8 rounded-[7px] px-3.5 text-sm font-medium transition-all {view === v
+								? 'bg-surface text-fg-strong shadow-xs'
+								: 'text-muted hover:text-fg-strong'}"
+						>
+							{v === 'all' ? t('nav.all') : v === 'public' ? t('row.public') : t('row.private')}
+						</button>
+					{/each}
+				</div>
+
 				<div class="flex items-center gap-1.5">
-					<div class="relative">
-						<select
-							value={sortKey}
-							onchange={(e) => onSortChange(e.currentTarget.value as SortKey)}
+					<div class="relative" bind:this={sortMenuEl}>
+						<button
+							onclick={() => (sortMenuOpen = !sortMenuOpen)}
 							title={t('list.sort')}
 							aria-label={t('list.sort')}
-							class="input w-auto appearance-none pr-8"
+							aria-expanded={sortMenuOpen}
+							aria-haspopup="menu"
+							class="btn btn-soft gap-2"
 						>
-							{#each sortOptions as opt (opt.key)}
-								<option value={opt.key}>{t('list.sort')}: {t(opt.labelKey)}</option>
-							{/each}
-						</select>
-						<Icon
-							icon="lucide:chevron-down"
-							width="14"
-							class="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-muted"
-						/>
+							<Icon icon="lucide:arrow-up-down" width="14" class="text-muted" />
+							<span>{t(sortOptions.find((o) => o.key === sortKey)!.labelKey)}</span>
+							<Icon icon="lucide:chevron-down" width="14" class="text-muted" />
+						</button>
+						{#if sortMenuOpen}
+							<div
+								role="menu"
+								class="absolute right-0 z-30 mt-1.5 w-44 origin-top-right rounded-xl border border-line bg-surface p-1 shadow-xl shadow-black/20"
+							>
+								{#each sortOptions as opt (opt.key)}
+									<button
+										role="menuitemradio"
+										aria-checked={sortKey === opt.key}
+										onclick={() => onSortChange(opt.key)}
+										class="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors {sortKey ===
+										opt.key
+											? 'bg-raised text-fg-strong'
+											: 'text-muted hover:bg-raised hover:text-fg'}"
+									>
+										<span>{t(opt.labelKey)}</span>
+										{#if sortKey === opt.key}
+											<Icon icon="lucide:check" width="13" class="text-accent" />
+										{/if}
+									</button>
+								{/each}
+							</div>
+						{/if}
 					</div>
 					{#if sortKey !== 'recent'}
 						<button
@@ -768,72 +1112,136 @@
 							<Icon icon={sortDir === 'asc' ? 'lucide:arrow-up' : 'lucide:arrow-down'} width="15" />
 						</button>
 					{/if}
+					<div class="seg" role="group" aria-label={t('list.viewList')}>
+						<button
+							onclick={() => setViewMode('list')}
+							aria-pressed={viewMode === 'list'}
+							title={t('list.viewList')}
+							aria-label={t('list.viewList')}
+						>
+							<Icon icon="lucide:list" width="14" />
+						</button>
+						<button
+							onclick={() => setViewMode('grid')}
+							aria-pressed={viewMode === 'grid'}
+							title={t('list.viewGrid')}
+							aria-label={t('list.viewGrid')}
+						>
+							<Icon icon="lucide:layout-grid" width="14" />
+						</button>
+					</div>
 				</div>
 			</div>
 		{/if}
 
 		<section
-			class="card overflow-hidden transition-opacity {listLoading &&
-			rows.length > 0 &&
-			!searchActive
+			class="flex flex-col gap-5 transition-opacity {listLoading && rows.length > 0 && !searchActive
 				? 'opacity-60'
 				: ''}"
 			aria-busy={listLoading}
 		>
 			{#if inTrash}
 				{#if listLoading && rows.length === 0}
-					{@render empty('lucide:loader-2', t('trash.loading'), true)}
+					<div class="card">{@render empty('lucide:loader-2', t('trash.loading'), true)}</div>
 				{:else if rows.length === 0}
-					{@render empty('lucide:trash-2', t('trash.empty'))}
-				{:else}
-					<ul>
+					<div class="card">{@render empty('lucide:trash-2', t('trash.empty'))}</div>
+				{:else if viewMode === 'grid'}
+					<ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
 						{#each rows as file (file.slug)}
 							{@render row(file, true)}
 						{/each}
 					</ul>
+				{:else}
+					<div class="rb-table-wrap">
+						<table class="rb-table">
+							{@render tableHead()}
+							<tbody>
+								{#each rows as file (file.slug)}
+									{@render row(file, true)}
+								{/each}
+							</tbody>
+						</table>
+					</div>
 				{/if}
 			{:else if searchActive}
 				{#if searchLoading && searchResults === null}
-					{@render empty('lucide:loader-2', t('search.loading'), true)}
+					<div class="card">{@render empty('lucide:loader-2', t('search.loading'), true)}</div>
 				{:else if searchRows.length === 0}
-					{@render empty('lucide:search-x', t('search.empty'))}
-				{:else}
-					<ul>
+					<div class="card">{@render empty('lucide:search-x', t('search.empty'))}</div>
+				{:else if viewMode === 'grid'}
+					<ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
 						{#each searchRows as r (r.file.slug)}
 							{@render row(r.file, false, r.snippet)}
 						{/each}
 					</ul>
+				{:else}
+					<div class="rb-table-wrap">
+						<table class="rb-table">
+							{@render tableHead()}
+							<tbody>
+								{#each searchRows as r (r.file.slug)}
+									{@render row(r.file, false, r.snippet)}
+								{/each}
+							</tbody>
+						</table>
+					</div>
 				{/if}
 			{:else if listLoading && rows.length === 0}
-				{@render empty('lucide:loader-2', t('files.loading'), true)}
+				<div class="card">{@render empty('lucide:loader-2', t('files.loading'), true)}</div>
 			{:else if rows.length === 0}
-				{@render empty(
-					'lucide:inbox',
-					counts.all === 0 ? t('files.emptyNone') : t('files.emptyFiltered')
-				)}
+				<div class="card">
+					{@render empty(
+						'lucide:inbox',
+						counts.all === 0 ? t('files.emptyNone') : t('files.emptyFiltered')
+					)}
+				</div>
 			{:else if sortKey === 'recent'}
 				{#each groups as group (group.label)}
-					<div
-						class="border-b border-line bg-raised/50 px-4 py-1.5 text-xs font-semibold tracking-wide text-muted uppercase"
-					>
-						{group.label}
+					<div class="flex flex-col gap-2.5">
+						<h2 class="font-mono text-xs font-medium tracking-[0.08em] text-muted uppercase">
+							{group.label} <span class="text-faint">· {group.items.length}</span>
+						</h2>
+						{#if viewMode === 'grid'}
+							<ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+								{#each group.items as file (file.slug)}
+									{@render row(file, false)}
+								{/each}
+							</ul>
+						{:else}
+							<div class="rb-table-wrap">
+								<table class="rb-table">
+									{@render tableHead()}
+									<tbody>
+										{#each group.items as file (file.slug)}
+											{@render row(file, false)}
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						{/if}
 					</div>
-					<ul>
-						{#each group.items as file (file.slug)}
-							{@render row(file, false)}
-						{/each}
-					</ul>
 				{/each}
-			{:else}
-				<ul>
+			{:else if viewMode === 'grid'}
+				<ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
 					{#each rows as file (file.slug)}
 						{@render row(file, false)}
 					{/each}
 				</ul>
+			{:else}
+				<div class="rb-table-wrap">
+					<table class="rb-table">
+						{@render tableHead()}
+						<tbody>
+							{#each rows as file (file.slug)}
+								{@render row(file, false)}
+							{/each}
+						</tbody>
+					</table>
+				</div>
 			{/if}
 			{#if nextCursor && !searchActive && rows.length > 0}
-				<div {@attach nearEnd} class="flex justify-center border-t border-line p-3">
-					<button onclick={loadMore} disabled={loadingMore} class="btn btn-ghost btn-sm">
+				<div {@attach nearEnd} class="flex justify-center p-2">
+					<button onclick={loadMore} disabled={loadingMore} class="btn btn-soft btn-sm">
 						{#if loadingMore}
 							<Spinner width={14} />
 						{/if}
@@ -844,10 +1252,76 @@
 		</section>
 
 		{#if !inTrash}
-			<p class="text-center text-xs text-faint max-sm:hidden">{t('upload.hint')}</p>
+			<div
+				class="flex items-center justify-center gap-3 rounded-[14px] border-[1.5px] border-dashed border-line-strong px-6 py-6 text-sm text-muted max-sm:hidden"
+			>
+				<Icon icon="lucide:upload" width="16" class="shrink-0" />
+				<span>{t('upload.hint')}</span>
+			</div>
 		{/if}
 	</main>
 </Shell>
+
+{#if selectedSlugs.size > 0}
+	<div
+		class="fixed bottom-5 left-1/2 z-30 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-line bg-surface px-4 py-2.5 shadow-2xl shadow-black/25"
+		style="animation: rb-pop 140ms ease-out;"
+	>
+		<span class="text-xs font-semibold text-fg-strong tabular-nums">
+			{t('bulk.selected', { n: selectedSlugs.size })}
+		</span>
+		<button onclick={selectAllVisible} disabled={bulkBusy} class="btn btn-ghost btn-sm">
+			{t('bulk.selectAll')}
+		</button>
+		<button onclick={clearSelection} disabled={bulkBusy} class="btn btn-ghost btn-sm">
+			{t('bulk.clear')}
+		</button>
+		<div class="h-4 w-px bg-line"></div>
+		{#if inTrash}
+			<button onclick={bulkRestore} disabled={bulkBusy} class="btn btn-soft btn-sm">
+				<Icon icon="lucide:rotate-ccw" width="13" />
+				{t('bulk.restore')}
+			</button>
+			<button onclick={bulkDeletePermanent} disabled={bulkBusy} class="btn btn-danger btn-sm">
+				<Icon icon="lucide:trash-2" width="13" />
+				{t('bulk.deletePermanent')}
+			</button>
+		{:else}
+			<button
+				onclick={() => bulkSetVisibility(true)}
+				disabled={bulkBusy}
+				class="btn btn-soft btn-sm"
+			>
+				{t('bulk.makePublic')}
+			</button>
+			<button
+				onclick={() => bulkSetVisibility(false)}
+				disabled={bulkBusy}
+				class="btn btn-soft btn-sm"
+			>
+				{t('bulk.makePrivate')}
+			</button>
+			<button onclick={bulkDelete} disabled={bulkBusy} class="btn btn-danger btn-sm">
+				<Icon icon="lucide:trash-2" width="13" />
+				{t('bulk.delete')}
+			</button>
+		{/if}
+	</div>
+{/if}
+
+{#if previewing}
+	<FileDrawer
+		file={previewing}
+		copied={copied.is(previewing.slug)}
+		onclose={() => (previewing = null)}
+		onCopy={copyLink}
+		{onToggleVisibility}
+		onEdit={(f) => (editing = f)}
+		onExpiry={(f) => (expiring = f)}
+		{onRefreshCode}
+		{onDelete}
+	/>
+{/if}
 
 {#if creating}
 	<CreateModal onclose={() => (creating = false)} oncreated={onCreated} />
@@ -861,12 +1335,26 @@
 			// Match on the slug the row had when the modal opened: the edit may have changed it.
 			replaceRow(updated, editing?.slug);
 			editing = null;
+			pushToast(t('toast.saved'), 'ok');
 		}}
 		onreplaced={(updated) => {
 			replaceRow(updated);
 			refreshUsage();
 		}}
 	/>
+{/if}
+
+{#if pendingConfirm}
+	<Modal
+		title={pendingConfirm.title}
+		busy={confirmBusy}
+		tone={pendingConfirm.tone ?? 'danger'}
+		submitLabel={pendingConfirm.confirmLabel}
+		onsubmit={runConfirm}
+		onclose={() => (pendingConfirm = null)}
+	>
+		<p class="text-sm leading-relaxed text-fg">{pendingConfirm.message}</p>
+	</Modal>
 {/if}
 
 {#if expiring}
@@ -876,6 +1364,7 @@
 		onsaved={(updated) => {
 			replaceRow(updated);
 			expiring = null;
+			pushToast(t('toast.saved'), 'ok');
 		}}
 	/>
 {/if}
