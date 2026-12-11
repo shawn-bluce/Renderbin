@@ -1734,12 +1734,19 @@ func TestMCPUploadValidation(t *testing.T) {
 	e := newEnv(t)
 	key := e.enableMCP(t)
 
-	// txt is a web-UI kind but not an MCP upload kind.
-	res := e.mcp(t, key, "upload_file", map[string]any{
-		"name": "x", "kind": "txt", "content": "plain",
+	// txt is accepted alongside markdown and html.
+	txtRes := e.mcpOK(t, key, "upload_file", map[string]any{
+		"name": "plain-note", "kind": "txt", "content": "plain text",
 	})
-	if !res.IsError || !strings.Contains(res.text(), "markdown or html") {
-		t.Errorf("txt upload = %v %q, want kind error", res.IsError, res.text())
+	if !strings.Contains(txtRes.text(), "plain-note") {
+		t.Errorf("txt upload = %q, want name in output", txtRes.text())
+	}
+
+	res := e.mcp(t, key, "upload_file", map[string]any{
+		"name": "x", "kind": "pdf", "content": "plain",
+	})
+	if !res.IsError || !strings.Contains(res.text(), "markdown, html, or txt") {
+		t.Errorf("invalid kind upload = %v %q, want kind error", res.IsError, res.text())
 	}
 
 	res = e.mcp(t, key, "upload_file", map[string]any{
@@ -1962,16 +1969,23 @@ func TestMCPToolsAreAllTested(t *testing.T) {
 
 	// Each entry names the test that exercises the tool.
 	tested := map[string]string{
-		"upload_file":    "TestMCPUploadPublishFlow",
-		"upload_files":   "TestMCPBatchUpload",
-		"list_files":     "TestMCPListFiles",
-		"search_files":   "TestMCPSearch",
-		"update_file":    "TestMCPUpdate",
-		"publish_file":   "TestMCPPublishWithExpiry",
-		"unpublish_file": "TestMCPUnpublish",
-		"delete_file":    "TestMCPDeleteTwoPhase",
-		"upload_site":    "TestMCPSiteUploadAndUpdate",
-		"update_site":    "TestMCPSiteUploadAndUpdate",
+		"upload_file":         "TestMCPUploadPublishFlow",
+		"upload_files":        "TestMCPBatchUpload",
+		"list_files":          "TestMCPListFiles",
+		"search_files":        "TestMCPSearch",
+		"get_file":            "TestMCPGetFile",
+		"update_file":         "TestMCPUpdate",
+		"set_tags":            "TestMCPTagsAndExpiry",
+		"publish_file":        "TestMCPPublishWithExpiry",
+		"set_expiry":          "TestMCPTagsAndExpiry",
+		"unpublish_file":      "TestMCPUnpublish",
+		"refresh_access_code": "TestMCPRefreshAndRestore",
+		"delete_file":         "TestMCPDeleteTwoPhase",
+		"restore_file":        "TestMCPRefreshAndRestore",
+		"upload_site":         "TestMCPSiteUploadAndUpdate",
+		"update_site":         "TestMCPSiteUploadAndUpdate",
+		"list_comments":       "TestMCPCommentsAndUsage",
+		"get_usage":           "TestMCPCommentsAndUsage",
 	}
 	if len(envelope.Result.Tools) != len(tested) {
 		t.Errorf("server advertises %d tools, the test map lists %d",
@@ -1981,6 +1995,120 @@ func TestMCPToolsAreAllTested(t *testing.T) {
 		if tested[tool.Name] == "" {
 			t.Errorf("MCP tool %q has no test — add one and list it here", tool.Name)
 		}
+	}
+}
+
+func TestMCPGetFile(t *testing.T) {
+	e := newEnv(t)
+	key := e.enableMCP(t)
+
+	up := e.mcpOK(t, key, "upload_file", map[string]any{
+		"name": "doc", "kind": "markdown", "content": "# Hello World",
+	})
+	slug := up.StructuredContent["slug"].(string)
+
+	got := e.mcpOK(t, key, "get_file", map[string]any{"slug": slug})
+	s := got.StructuredContent
+	if s["content"] != "# Hello World" {
+		t.Errorf("get_file content = %v, want %q", s["content"], "# Hello World")
+	}
+
+	// Site listing and reading a specific path inside the site.
+	siteUp := e.mcpOK(t, key, "upload_site", map[string]any{
+		"name": "my-site",
+		"files": []map[string]any{
+			{"path": "index.html", "content": "<h1>Site</h1>"},
+			{"path": "css/app.css", "content": "body{}"},
+		},
+	})
+	siteSlug := siteUp.StructuredContent["slug"].(string)
+
+	siteList := e.mcpOK(t, key, "get_file", map[string]any{"slug": siteSlug}).StructuredContent
+	if files, ok := siteList["files"].([]any); !ok || len(files) != 2 {
+		t.Fatalf("site files = %v, want 2 entries", siteList["files"])
+	}
+	siteCSS := e.mcpOK(t, key, "get_file", map[string]any{"slug": siteSlug, "path": "css/app.css"}).StructuredContent
+	if siteCSS["content"] != "body{}" {
+		t.Errorf("site css content = %v, want body{}", siteCSS["content"])
+	}
+}
+
+func TestMCPTagsAndExpiry(t *testing.T) {
+	e := newEnv(t)
+	key := e.enableMCP(t)
+
+	slug := e.mcpOK(t, key, "upload_file", map[string]any{
+		"name": "tagged", "kind": "html", "content": "<p>hi</p>",
+	}).StructuredContent["slug"].(string)
+
+	tagRes := e.mcpOK(t, key, "set_tags", map[string]any{"slug": slug, "tags": "alpha, beta , alpha"}).StructuredContent
+	if tagRes["tags"] != "alpha,beta" {
+		t.Errorf("tags = %v, want alpha,beta", tagRes["tags"])
+	}
+
+	filtered := e.mcpOK(t, key, "list_files", map[string]any{"tag": "beta"}).StructuredContent
+	if int(filtered["total"].(float64)) != 1 {
+		t.Errorf("list_files(tag=beta) total = %v, want 1", filtered["total"])
+	}
+
+	expRes := e.mcpOK(t, key, "set_expiry", map[string]any{"slug": slug, "ttl": "24h"}).StructuredContent
+	if expRes["is_public"] != true {
+		t.Errorf("set_expiry should publish; is_public = %v", expRes["is_public"])
+	}
+	e.mcpOK(t, key, "set_expiry", map[string]any{"slug": slug, "clear": true})
+	got := e.mcpOK(t, key, "get_file", map[string]any{"slug": slug}).StructuredContent
+	if _, hasExp := got["expires_at"]; hasExp {
+		t.Errorf("expected expires_at cleared, got %v", got["expires_at"])
+	}
+}
+
+func TestMCPRefreshAndRestore(t *testing.T) {
+	e := newEnv(t)
+	key := e.enableMCP(t)
+
+	up := e.mcpOK(t, key, "upload_file", map[string]any{
+		"name": "rotatable", "kind": "html", "content": "<p>secret</p>",
+	}).StructuredContent
+	slug := up["slug"].(string)
+	oldURL := up["url"].(string)
+
+	ref := e.mcpOK(t, key, "refresh_access_code", map[string]any{"slug": slug}).StructuredContent
+	if ref["url"] == oldURL {
+		t.Errorf("refresh_access_code did not change URL: %s", oldURL)
+	}
+
+	e.mcpOK(t, key, "delete_file", map[string]any{"slug": slug, "confirm": true})
+	trashed := e.mcpOK(t, key, "list_files", map[string]any{"visibility": "trashed"}).StructuredContent
+	if int(trashed["total"].(float64)) != 1 {
+		t.Errorf("trashed total = %v, want 1", trashed["total"])
+	}
+
+	e.mcpOK(t, key, "restore_file", map[string]any{"slug": slug})
+	live := e.mcpOK(t, key, "get_file", map[string]any{"slug": slug}).StructuredContent
+	if live["slug"] != slug {
+		t.Errorf("restored slug = %v, want %s", live["slug"], slug)
+	}
+}
+
+func TestMCPCommentsAndUsage(t *testing.T) {
+	e := newEnv(t)
+	cookie := e.authCookie(t)
+	key := e.enableMCP(t)
+
+	slug := e.mcpOK(t, key, "upload_file", map[string]any{
+		"name": "commented", "kind": "markdown", "content": "Hello",
+	}).StructuredContent["slug"].(string)
+
+	e.expect(t, http.StatusCreated, http.MethodPost, "/api/comments/"+slug, `{"body":"nice doc","quote":"Hello"}`, cookie)
+
+	comments := e.mcpOK(t, key, "list_comments", map[string]any{"slug": slug}).StructuredContent
+	if int(comments["total"].(float64)) != 1 {
+		t.Errorf("comments total = %v, want 1", comments["total"])
+	}
+
+	usage := e.mcpOK(t, key, "get_usage", map[string]any{}).StructuredContent
+	if int(usage["used_bytes"].(float64)) <= 0 {
+		t.Errorf("used_bytes = %v, want > 0", usage["used_bytes"])
 	}
 }
 

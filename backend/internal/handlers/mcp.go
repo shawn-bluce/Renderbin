@@ -50,18 +50,18 @@ type MCPHandler struct {
 }
 
 // NewMCPHandler builds the /mcp http.Handler: body cap → mcp_enabled gate →
-// Bearer-token auth → streamable MCP server with the ten file tools.
+// Bearer-token auth → streamable MCP server with the file tools.
 func NewMCPHandler(queries *sqlcgen.Queries, blobs *blobstore.Store, conn *sql.DB, logger *slog.Logger) http.Handler {
 	m := &MCPHandler{queries: queries, blobs: blobs, conn: conn, logger: logger}
 
 	srv := mcp.NewServer(&mcp.Implementation{Name: "renderbin", Version: buildinfo.Version}, nil)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "upload_file",
-		Description: "Upload a Markdown or HTML document. The file starts private; the returned URL (with its access code) becomes publicly viewable once the file is published with publish_file.",
+		Description: "Upload a Markdown, HTML, or plain text (txt) document. The file starts private; the returned URL (with its access code) becomes publicly viewable once the file is published with publish_file.",
 	}, m.uploadFile)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "upload_files",
-		Description: "Upload up to 20 Markdown or HTML documents in one call. Files start private; returns each file's URL.",
+		Description: "Upload up to 20 Markdown, HTML, or plain text (txt) documents in one call. Files start private; returns each file's URL.",
 	}, m.uploadFiles)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "upload_site",
@@ -76,28 +76,56 @@ func NewMCPHandler(queries *sqlcgen.Queries, blobs *blobstore.Store, conn *sql.D
 	}, m.updateSite)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_files",
-		Description: "List your own documents, newest first, with each one's slug, format, visibility and access URL. Use search_files instead when you know part of a name or its content.",
+		Description: "List your own documents, newest first, with each one's slug, format, tags, visibility and access URL. Supports optional visibility filter (all, public, private, trashed), tag filter, and offset/limit pagination.",
 	}, m.listFiles)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_files",
 		Description: "Search your own documents by name, title, description and full content. Returns each match's name and access URL.",
 	}, m.searchFiles)
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_file",
+		Description: "Read a document's full source content and metadata by its slug, or list a site's files (and optionally read one file inside the site by passing path).",
+	}, m.getFile)
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "update_file",
 		Description: "Update a document's name and/or content, identified by its slug. The slug, kind, and access code stay unchanged.",
 	}, m.updateFile)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "set_tags",
+		Description: "Set comma-separated tags on a document or site (or pass empty string to clear tags).",
+	}, m.setTags)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "publish_file",
 		Description: "Make a document publicly accessible and return its shareable URL. Optionally give the link a lifetime: either ttl (a number plus a unit: 36h, 1d, 2w, 6mo, 1y) or max_views, never both. When the limit is reached the file goes private again by itself.",
 	}, m.publishFile)
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "set_expiry",
+		Description: "Set, update, or clear the auto-expiry limit (ttl or max_views) on a document or site. Setting a limit also makes the file public; clear=true removes the limit without changing visibility.",
+	}, m.setExpiry)
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "unpublish_file",
 		Description: "Make a public document private again, so its URL stops working for everyone but you. The document itself is kept; use delete_file to remove it.",
 	}, m.unpublishFile)
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "refresh_access_code",
+		Description: "Rotate a file's secret access code and return the new URL. Any previously shared URL stops working immediately.",
+	}, m.refreshAccessCode)
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "delete_file",
 		Description: "Move a document to the trash. First call it without confirm: it returns the file's name and URL so you can ask the user to confirm. Only after the user explicitly confirms, call it again with confirm=true. Permanent deletion is not available over MCP.",
 	}, m.deleteFile)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "restore_file",
+		Description: "Restore a trashed document or site back to your live files.",
+	}, m.restoreFile)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "list_comments",
+		Description: "List all reader comments and margin annotations on one of your files.",
+	}, m.listComments)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_usage",
+		Description: "Check your account's current storage usage and quota in bytes.",
+	}, m.getUsage)
 
 	streamable := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return srv },
@@ -209,7 +237,7 @@ func textResult(format string, args ...any) *mcp.CallToolResult {
 
 type mcpUploadInput struct {
 	Name    string `json:"name,omitempty" jsonschema:"display name; defaults to Untitled"`
-	Kind    string `json:"kind" jsonschema:"document format: markdown or html"`
+	Kind    string `json:"kind" jsonschema:"document format: markdown, html, or txt"`
 	Content string `json:"content" jsonschema:"the raw document source, at most 5MB"`
 }
 
@@ -217,22 +245,31 @@ type mcpFileInfo struct {
 	Slug     string `json:"slug"`
 	Name     string `json:"name"`
 	Kind     string `json:"kind"`
+	Tags     string `json:"tags,omitempty"`
 	IsPublic bool   `json:"is_public"`
 	URL      string `json:"url" jsonschema:"access URL including the access code; anonymously viewable only while the file is public"`
 }
 
 func fileInfo(baseURL string, f sqlcgen.File) mcpFileInfo {
-	return mcpFileInfo{Slug: f.Slug, Name: f.Name, Kind: f.Kind, IsPublic: f.IsPublic, URL: accessURL(baseURL, f)}
+	return mcpFileInfo{
+		Slug:     f.Slug,
+		Name:     f.Name,
+		Kind:     f.Kind,
+		Tags:     f.Tags,
+		IsPublic: f.IsPublic,
+		URL:      accessURL(baseURL, f),
+	}
 }
 
-// normalizeMCPKind is stricter than the web API's normalizeKind: MCP uploads
-// accept only markdown and html documents, and the kind must be explicit.
+// normalizeMCPKind requires an explicit document format (markdown, html, or txt).
 func normalizeMCPKind(k string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(k)) {
 	case KindMarkdown, "md":
 		return KindMarkdown, true
 	case KindHTML, "htm":
 		return KindHTML, true
+	case KindText, "text":
+		return KindText, true
 	default:
 		return "", false
 	}
@@ -241,7 +278,7 @@ func normalizeMCPKind(k string) (string, bool) {
 func (m *MCPHandler) createUpload(ctx context.Context, user sqlcgen.User, in mcpUploadInput) (sqlcgen.File, error) {
 	kind, ok := normalizeMCPKind(in.Kind)
 	if !ok {
-		return sqlcgen.File{}, errors.New("kind must be markdown or html")
+		return sqlcgen.File{}, errors.New("kind must be markdown, html, or txt")
 	}
 	if _, msg := contentProblem("content", in.Content); msg != "" {
 		return sqlcgen.File{}, errors.New(msg)
@@ -354,36 +391,98 @@ func (m *MCPHandler) uploadFiles(ctx context.Context, req *mcp.CallToolRequest, 
 // truncated list instead of pretending the cap is the whole story.
 const mcpListLimit = 200
 
-type listFilesInput struct{}
+type listFilesInput struct {
+	Visibility string `json:"visibility,omitempty" jsonschema:"optional filter: all (default), public, private, or trashed"`
+	Tag        string `json:"tag,omitempty" jsonschema:"optional tag to filter by"`
+	Offset     int    `json:"offset,omitempty" jsonschema:"pagination offset (default 0)"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"maximum items to return (default 50, max 200)"`
+}
 
 type listFilesOutput struct {
-	Total     int           `json:"total" jsonschema:"how many documents you have in total"`
-	Truncated bool          `json:"truncated" jsonschema:"true when total exceeds the returned page"`
+	Total     int           `json:"total" jsonschema:"how many matching documents you have in total"`
+	Truncated bool          `json:"truncated" jsonschema:"true when more documents exist beyond this page"`
 	Files     []mcpFileInfo `json:"files"`
 }
 
-func (m *MCPHandler) listFiles(ctx context.Context, req *mcp.CallToolRequest, _ listFilesInput) (*mcp.CallToolResult, listFilesOutput, error) {
+func hasTag(tagsCSV, target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return true
+	}
+	for part := range strings.SplitSeq(tagsCSV, ",") {
+		if strings.EqualFold(strings.TrimSpace(part), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *MCPHandler) listFiles(ctx context.Context, req *mcp.CallToolRequest, in listFilesInput) (*mcp.CallToolResult, listFilesOutput, error) {
 	user, baseURL, err := mcpIdentity(req)
 	if err != nil {
 		return nil, listFilesOutput{}, err
 	}
 
-	files, err := m.queries.ListUserFiles(ctx, user.ID)
+	vis := strings.ToLower(strings.TrimSpace(in.Visibility))
+	var files []sqlcgen.File
+	switch vis {
+	case "", "all", "public", "private":
+		files, err = m.queries.ListUserFiles(ctx, user.ID)
+	case "trashed", "trash":
+		files, err = m.queries.ListUserDeletedFiles(ctx, user.ID)
+	default:
+		return nil, listFilesOutput{}, errors.New("visibility must be all, public, private, or trashed")
+	}
 	if err != nil {
 		return nil, listFilesOutput{}, m.toolError("list files", err)
 	}
+
+	tag := strings.TrimSpace(in.Tag)
+	if vis == "public" || vis == "private" || tag != "" {
+		filtered := files[:0]
+		for _, f := range files {
+			if vis == "public" && !f.IsPublic {
+				continue
+			}
+			if vis == "private" && f.IsPublic {
+				continue
+			}
+			if tag != "" && !hasTag(f.Tags, tag) {
+				continue
+			}
+			filtered = append(filtered, f)
+		}
+		files = filtered
+	}
+
 	if len(files) == 0 {
-		return textResult("This project has no documents yet. Use upload_file to add one."),
+		msg := "No matching documents found."
+		if (vis == "" || vis == "all") && tag == "" {
+			msg = "This project has no documents yet. Use upload_file to add one."
+		}
+		return textResult("%s", msg),
 			listFilesOutput{Files: []mcpFileInfo{}}, nil
 	}
 
-	out := listFilesOutput{Total: len(files), Truncated: len(files) > mcpListLimit}
-	if out.Truncated {
-		files = files[:mcpListLimit]
+	total := len(files)
+	offset := max(0, in.Offset)
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 50
 	}
-	out.Files = make([]mcpFileInfo, 0, len(files))
+	if limit > mcpListLimit {
+		limit = mcpListLimit
+	}
+	if offset >= total {
+		return textResult("No documents at offset %d (total: %d).", offset, total),
+			listFilesOutput{Total: total, Files: []mcpFileInfo{}}, nil
+	}
+	end := min(total, offset+limit)
+	page := files[offset:end]
+
+	out := listFilesOutput{Total: total, Truncated: end < total, Files: make([]mcpFileInfo, 0, len(page))}
 	var lines []string
-	for _, f := range files {
+	for _, f := range page {
 		info := fileInfo(baseURL, f)
 		out.Files = append(out.Files, info)
 		lines = append(lines, fmt.Sprintf("- %q [%s, %s]: %s", info.Name, info.Kind, visibilityLabel(f), info.URL))
@@ -391,7 +490,7 @@ func (m *MCPHandler) listFiles(ctx context.Context, req *mcp.CallToolRequest, _ 
 
 	summary := fmt.Sprintf("%d document(s):\n%s", out.Total, strings.Join(lines, "\n"))
 	if out.Truncated {
-		summary += fmt.Sprintf("\n(showing the %d newest of %d; use search_files to narrow it down)", mcpListLimit, out.Total)
+		summary += fmt.Sprintf("\n(showing %d-%d of %d; pass offset=%d or use search_files to narrow it down)", offset+1, end, out.Total, end)
 	}
 	return textResult("%s", summary), out, nil
 }
@@ -803,4 +902,297 @@ func (m *MCPHandler) updateSite(ctx context.Context, req *mcp.CallToolRequest, i
 
 	out := siteOutput{mcpFileInfo: fileInfo(baseURL, file), Files: listing}
 	return textResult("Updated site %q (%d file(s)). URL: %s", out.Name, len(listing), out.URL), out, nil
+}
+
+// --- get_file ---
+
+type getFileInput struct {
+	Slug string `json:"slug" jsonschema:"the document or site's slug"`
+	Path string `json:"path,omitempty" jsonschema:"for sites only: optional relative path of a file inside the site to read (e.g. index.html)"`
+}
+
+type getFileOutput struct {
+	mcpFileInfo
+	ContentSize  int64            `json:"content_size"`
+	SuccessCount int64            `json:"success_count"`
+	CodeCount    int64            `json:"code_success_count"`
+	FailureCount int64            `json:"failure_count"`
+	ExpiresAt    string           `json:"expires_at,omitempty"`
+	MaxViews     *int64           `json:"max_views,omitempty"`
+	ViewCount    int64            `json:"view_count"`
+	Content      string           `json:"content,omitempty"`
+	Files        []site.EntryInfo `json:"files,omitempty"`
+	FilePath     string           `json:"file_path,omitempty"`
+}
+
+func (m *MCPHandler) getFile(ctx context.Context, req *mcp.CallToolRequest, in getFileInput) (*mcp.CallToolResult, getFileOutput, error) {
+	user, baseURL, err := mcpIdentity(req)
+	if err != nil {
+		return nil, getFileOutput{}, err
+	}
+	file, err := m.ownedFile(ctx, m.queries, user, in.Slug)
+	if err != nil {
+		return nil, getFileOutput{}, err
+	}
+	raw, err := readContent(m.blobs, file)
+	if err != nil {
+		return nil, getFileOutput{}, m.toolError("read file", err)
+	}
+
+	out := getFileOutput{
+		mcpFileInfo:  fileInfo(baseURL, file),
+		ContentSize:  file.ContentSize,
+		SuccessCount: file.SuccessCount,
+		CodeCount:    file.CodeSuccessCount,
+		FailureCount: file.FailureCount,
+		ViewCount:    file.ViewCount,
+	}
+	if file.ExpiresAt.Valid {
+		out.ExpiresAt = file.ExpiresAt.Time.UTC().Format(timeLayout)
+	}
+	if file.MaxViews.Valid {
+		v := file.MaxViews.Int64
+		out.MaxViews = &v
+	}
+
+	if file.Kind == KindSite {
+		arc, err := site.OpenBytes(raw)
+		if err != nil {
+			return nil, getFileOutput{}, m.toolError("open site", err)
+		}
+		out.Files = arc.List()
+		if p := strings.TrimSpace(in.Path); p != "" {
+			data, ok, err := arc.Read(p)
+			if err != nil {
+				return nil, getFileOutput{}, m.toolError("read site entry", err)
+			}
+			if !ok {
+				return nil, getFileOutput{}, fmt.Errorf("path %q not found in site", p)
+			}
+			out.FilePath = p
+			out.Content = string(data)
+			return textResult("Site %q (%s):\n--- %s ---\n%s", out.Name, visibilityLabel(file), p, out.Content), out, nil
+		}
+		var paths []string
+		for _, entry := range out.Files {
+			paths = append(paths, fmt.Sprintf("- %s (%d bytes)", entry.Path, entry.Size))
+		}
+		return textResult("Site %q (%s, %d file(s)):\n%s", out.Name, visibilityLabel(file), len(out.Files), strings.Join(paths, "\n")), out, nil
+	}
+
+	out.Content = string(raw)
+	return textResult("File %q [%s, %s]:\n%s", out.Name, out.Kind, visibilityLabel(file), out.Content), out, nil
+}
+
+// --- set_tags ---
+
+type setTagsInput struct {
+	Slug string `json:"slug" jsonschema:"the document or site's slug"`
+	Tags string `json:"tags" jsonschema:"comma-separated tags; pass empty string to clear"`
+}
+
+func (m *MCPHandler) setTags(ctx context.Context, req *mcp.CallToolRequest, in setTagsInput) (*mcp.CallToolResult, mcpFileInfo, error) {
+	user, baseURL, err := mcpIdentity(req)
+	if err != nil {
+		return nil, mcpFileInfo{}, err
+	}
+	updated, err := m.queries.SetFileTags(ctx, sqlcgen.SetFileTagsParams{
+		Tags:   normalizeTags(in.Tags),
+		Slug:   in.Slug,
+		UserID: user.ID,
+	})
+	if err != nil {
+		return nil, mcpFileInfo{}, m.toolError("set tags", err)
+	}
+	out := fileInfo(baseURL, updated)
+	return textResult("Updated tags on %q: %q", out.Name, out.Tags), out, nil
+}
+
+// --- set_expiry ---
+
+type setExpiryInput struct {
+	Slug     string  `json:"slug" jsonschema:"the document or site's slug"`
+	TTL      *string `json:"ttl,omitempty" jsonschema:"link lifetime (e.g. 36h, 1d, 2w, 6mo, 1y). Mutually exclusive with max_views and clear"`
+	MaxViews *int64  `json:"max_views,omitempty" jsonschema:"maximum anonymous views before going private. Mutually exclusive with ttl and clear"`
+	Clear    bool    `json:"clear,omitempty" jsonschema:"set true to remove any expiry limit without changing visibility"`
+}
+
+func (m *MCPHandler) setExpiry(ctx context.Context, req *mcp.CallToolRequest, in setExpiryInput) (*mcp.CallToolResult, mcpFileInfo, error) {
+	user, baseURL, err := mcpIdentity(req)
+	if err != nil {
+		return nil, mcpFileInfo{}, err
+	}
+	if in.Clear {
+		if in.TTL != nil || in.MaxViews != nil {
+			return nil, mcpFileInfo{}, errors.New("clear cannot be combined with ttl or max_views")
+		}
+		updated, err := m.queries.ClearFileExpiry(ctx, sqlcgen.ClearFileExpiryParams{
+			Slug:   in.Slug,
+			UserID: user.ID,
+		})
+		if err != nil {
+			return nil, mcpFileInfo{}, m.toolError("clear expiry", err)
+		}
+		out := fileInfo(baseURL, updated)
+		return textResult("Cleared expiry limit on %q (%s).", out.Name, visibilityLabel(updated)), out, nil
+	}
+
+	limit, errMsg := parseExpiryLimit(in.TTL, in.MaxViews)
+	if errMsg != "" {
+		return nil, mcpFileInfo{}, errors.New(errMsg)
+	}
+	if !limit.set {
+		return nil, mcpFileInfo{}, errors.New("provide ttl, max_views, or clear=true")
+	}
+	updated, err := m.queries.SetFileExpiry(ctx, sqlcgen.SetFileExpiryParams{
+		ExpiresAt: limit.expiresAt,
+		MaxViews:  limit.maxViews,
+		Slug:      in.Slug,
+		UserID:    user.ID,
+	})
+	if err != nil {
+		return nil, mcpFileInfo{}, m.toolError("set expiry", err)
+	}
+	out := fileInfo(baseURL, updated)
+	return textResult("Updated expiry on %q (%s). URL: %s", out.Name, visibilityLabel(updated), out.URL), out, nil
+}
+
+// --- refresh_access_code ---
+
+type refreshAccessCodeInput struct {
+	Slug string `json:"slug" jsonschema:"the document or site's slug"`
+}
+
+func (m *MCPHandler) refreshAccessCode(ctx context.Context, req *mcp.CallToolRequest, in refreshAccessCodeInput) (*mcp.CallToolResult, mcpFileInfo, error) {
+	user, baseURL, err := mcpIdentity(req)
+	if err != nil {
+		return nil, mcpFileInfo{}, err
+	}
+	code, err := auth.NewAccessCode()
+	if err != nil {
+		return nil, mcpFileInfo{}, m.toolError("generate access code", err)
+	}
+	updated, err := m.queries.RefreshFileAccessCode(ctx, sqlcgen.RefreshFileAccessCodeParams{
+		AccessCode: code,
+		Slug:       in.Slug,
+		UserID:     user.ID,
+	})
+	if err != nil {
+		return nil, mcpFileInfo{}, m.toolError("refresh access code", err)
+	}
+	out := fileInfo(baseURL, updated)
+	return textResult("Refreshed access code for %q. New URL: %s", out.Name, out.URL), out, nil
+}
+
+// --- restore_file ---
+
+type restoreFileInput struct {
+	Slug string `json:"slug" jsonschema:"the trashed document or site's slug"`
+}
+
+func (m *MCPHandler) restoreFile(ctx context.Context, req *mcp.CallToolRequest, in restoreFileInput) (*mcp.CallToolResult, mcpFileInfo, error) {
+	user, baseURL, err := mcpIdentity(req)
+	if err != nil {
+		return nil, mcpFileInfo{}, err
+	}
+	restored, err := m.queries.RestoreFile(ctx, sqlcgen.RestoreFileParams{
+		Slug:   in.Slug,
+		UserID: user.ID,
+	})
+	if err != nil {
+		return nil, mcpFileInfo{}, m.toolError("restore file", err)
+	}
+	out := fileInfo(baseURL, restored)
+	return textResult("Restored %q from trash. URL: %s", out.Name, out.URL), out, nil
+}
+
+// --- list_comments ---
+
+type listCommentsInput struct {
+	Slug string `json:"slug" jsonschema:"the document or site's slug"`
+}
+
+type mcpComment struct {
+	ID         int64  `json:"id"`
+	ParentID   *int64 `json:"parent_id,omitempty"`
+	AuthorName string `json:"author_name"`
+	Quote      string `json:"quote,omitempty"`
+	Body       string `json:"body"`
+	IsAI       bool   `json:"is_ai"`
+	CreatedAt  string `json:"created_at"`
+}
+
+type listCommentsOutput struct {
+	Total    int          `json:"total"`
+	Comments []mcpComment `json:"comments"`
+}
+
+func (m *MCPHandler) listComments(ctx context.Context, req *mcp.CallToolRequest, in listCommentsInput) (*mcp.CallToolResult, listCommentsOutput, error) {
+	user, _, err := mcpIdentity(req)
+	if err != nil {
+		return nil, listCommentsOutput{}, err
+	}
+	file, err := m.ownedFile(ctx, m.queries, user, in.Slug)
+	if err != nil {
+		return nil, listCommentsOutput{}, err
+	}
+	rows, err := m.queries.ListFileComments(ctx, file.ID)
+	if err != nil {
+		return nil, listCommentsOutput{}, m.toolError("list comments", err)
+	}
+	if len(rows) == 0 {
+		return textResult("No comments on %q.", file.Name),
+			listCommentsOutput{Comments: []mcpComment{}}, nil
+	}
+	out := listCommentsOutput{Total: len(rows), Comments: make([]mcpComment, 0, len(rows))}
+	var lines []string
+	for _, r := range rows {
+		author := r.AuthorNickname
+		if author == "" {
+			author = r.AuthorUsername
+		}
+		c := mcpComment{
+			ID:         r.ID,
+			AuthorName: author,
+			Quote:      r.Quote,
+			Body:       r.Body,
+			IsAI:       r.IsAi,
+			CreatedAt:  r.CreatedAt.UTC().Format(timeLayout),
+		}
+		if r.ParentID.Valid {
+			p := r.ParentID.Int64
+			c.ParentID = &p
+		}
+		out.Comments = append(out.Comments, c)
+		if c.Quote != "" {
+			lines = append(lines, fmt.Sprintf("- #%d %s (on %q): %s", c.ID, c.AuthorName, c.Quote, c.Body))
+		} else {
+			lines = append(lines, fmt.Sprintf("- #%d %s: %s", c.ID, c.AuthorName, c.Body))
+		}
+	}
+	return textResult("%d comment(s) on %q:\n%s", out.Total, file.Name, strings.Join(lines, "\n")), out, nil
+}
+
+// --- get_usage ---
+
+type getUsageInput struct{}
+
+type getUsageOutput struct {
+	UsedBytes      int64 `json:"used_bytes"`
+	QuotaBytes     int64 `json:"quota_bytes"`
+	RemainingBytes int64 `json:"remaining_bytes"`
+}
+
+func (m *MCPHandler) getUsage(ctx context.Context, req *mcp.CallToolRequest, _ getUsageInput) (*mcp.CallToolResult, getUsageOutput, error) {
+	user, _, err := mcpIdentity(req)
+	if err != nil {
+		return nil, getUsageOutput{}, err
+	}
+	used, err := m.queries.SumUserContentSize(ctx, user.ID)
+	if err != nil {
+		return nil, getUsageOutput{}, m.toolError("sum usage", err, "user_id", user.ID)
+	}
+	rem := max(int64(0), user.QuotaBytes-used)
+	out := getUsageOutput{UsedBytes: used, QuotaBytes: user.QuotaBytes, RemainingBytes: rem}
+	return textResult("Storage used: %d / %d bytes (%d bytes remaining).", used, user.QuotaBytes, rem), out, nil
 }
